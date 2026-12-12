@@ -1,0 +1,8 @@
+node_modules/
+desktop/www/
+desktop/dist/
+mobile/www/
+mobile/ios/
+mobile/android/
+*.log
+.DS_Store

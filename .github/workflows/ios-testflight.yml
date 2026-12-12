@@ -1,0 +1,172 @@
+name: iOS TestFlight
+
+# EAS 없이 GitHub Actions + Xcode로 직접 빌드해서 TestFlight에 올립니다.
+# 실행: Actions 탭 → "iOS TestFlight" → Run workflow  (또는 v* 태그 푸시)
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: 'TestFlight(App Store Connect)에 업로드'
+        type: boolean
+        default: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+env:
+  # 저장소 Variables(IOS_BUNDLE_ID)로 바꿀 수 있습니다. App Store Connect의 앱 번들 ID와 같아야 합니다.
+  BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'com.bravekoon.sketchcard' }}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: 파이프 중간 실패(xcodebuild | tee)도 잡아냅니다
+
+jobs:
+  build:
+    name: Archive → IPA → TestFlight
+    # App Store는 최신 Xcode/SDK로 빌드한 앱만 받습니다. 러너 이미지는 Variables(IOS_RUNNER)로 교체 가능.
+    runs-on: ${{ vars.IOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 필수 시크릿 확인
+        env:
+          S1: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          S2: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          S3: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          S4: ${{ secrets.APPLE_TEAM_ID }}
+          S5: ${{ secrets.ASC_KEY_ID }}
+          S6: ${{ secrets.ASC_ISSUER_ID }}
+          S7: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          missing=""
+          for pair in "IOS_DIST_CERT_P12_BASE64:$S1" "IOS_DIST_CERT_PASSWORD:$S2" "IOS_PROVISION_PROFILE_BASE64:$S3" "APPLE_TEAM_ID:$S4" "ASC_KEY_ID:$S5" "ASC_ISSUER_ID:$S6" "ASC_KEY_P8:$S7"; do
+            [ -z "${pair#*:}" ] && missing="$missing ${pair%%:*}"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::등록되지 않은 시크릿:$missing  (README의 'iOS / TestFlight 설정' 참고)"
+            exit 1
+          fi
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # Capacitor 9 CLI 요구사항
+
+      - name: 버전 결정
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version"); fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "빌드: $V ($GITHUB_RUN_NUMBER)"
+
+      - name: 웹 앱 동기화 + iOS 프로젝트 생성
+        working-directory: mobile
+        run: |
+          node ../scripts/sync-web.mjs
+          node -e "const f='capacitor.config.json',c=JSON.parse(require('fs').readFileSync(f));c.appId=process.env.BUNDLE_ID;require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
+          npm ci
+          npx cap add ios
+
+      - name: 서명 인증서 / 프로비저닝 프로파일 설치
+        env:
+          P12: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PW="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
+          NAME=$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/profile.plist")
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          echo "PROFILE_NAME=$NAME" >> "$GITHUB_ENV"
+
+      - name: Xcode 프로젝트 패치 (번들 ID · 버전 · 서명 · 아이콘 · 스플래시)
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node scripts/ios-configure.mjs
+
+      - name: Archive
+        run: |
+          xcodebuild archive \
+            -project mobile/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/SketchCard.xcarchive" \
+            | tee "$RUNNER_TEMP/archive.log" | tail -n 40
+
+      - name: IPA 내보내기
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict><key>${BUNDLE_ID}</key><string>${PROFILE_NAME}</string></dict>
+            <key>uploadSymbols</key><true/>
+            <key>destination</key><string>export</string>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/SketchCard.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          ls -la "$RUNNER_TEMP/export"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SketchCard-ios-${{ steps.ver.outputs.version }}-${{ github.run_number }}
+          path: ${{ runner.temp }}/export/*.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: TestFlight 업로드
+        if: ${{ github.event_name == 'push' || inputs.upload }}
+        env:
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$KEY_P8" > "$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8"
+          xcrun altool --upload-app --type ios \
+            --file "$RUNNER_TEMP"/export/*.ipa \
+            --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8"
+
+      - name: 키체인 정리
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true

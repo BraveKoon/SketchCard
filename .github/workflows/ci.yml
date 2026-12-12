@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 단위 테스트 · E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 단위 테스트
+        run: npm test
+      - name: 브라우저 설치
+        run: npx playwright install --with-deps chromium
+      - name: E2E (덱 만들기 → 손글씨 → 공부 → 백업/복원)
+        run: |
+          node scripts/serve.mjs 5173 &
+          for i in $(seq 30); do curl -sf http://localhost:5173/ >/dev/null && break; sleep 1; done
+          npm run e2e
+
+  config-check:
+    name: 빌드 설정 검증
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Capacitor 프로젝트 생성 + 패치 스크립트 (macOS 없이 가능한 부분)
+        run: |
+          node scripts/sync-web.mjs
+          cd mobile
+          npm ci
+          npx cap add ios
+          cd ..
+          BUNDLE_ID=com.example.check APP_VERSION=9.9.9 BUILD_NUMBER=7 TEAM_ID=ABCDE12345 PROFILE_NAME="Check Profile" node scripts/ios-configure.mjs
+          grep -q 'PRODUCT_BUNDLE_IDENTIFIER = com.example.check;' mobile/ios/App/App.xcodeproj/project.pbxproj
+          grep -q 'PROVISIONING_PROFILE_SPECIFIER = "Check Profile";' mobile/ios/App/App.xcodeproj/project.pbxproj
+      - name: Electron 설정 검증 (리눅스 dir 빌드)
+        run: |
+          cd desktop
+          npm ci
+          APP_VERSION=9.9.9 npx electron-builder --config electron-builder.config.cjs --linux dir --publish never

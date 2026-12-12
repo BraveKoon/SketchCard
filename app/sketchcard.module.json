@@ -1,0 +1,12 @@
+{
+  "id": "sketchcard",
+  "name": "SketchCard",
+  "series": "Sketch",
+  "description": "손으로 쓴 앞뒷면으로 만드는 암기 카드",
+  "entry": "index.html",
+  "module": "js/app.js",
+  "export": "mount",
+  "mountOptions": { "dbName": "sketchcard", "routePrefix": "/sketchcard", "storagePrefix": "sketchcard." },
+  "icon": "icons/icon.svg",
+  "theme": { "background": "#F4EDE0", "surface": "#FFFFFF", "accent": "#C85A2A" }
+}

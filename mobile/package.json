@@ -1,0 +1,16 @@
+{
+  "name": "sketchcard-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SketchCard — iOS 앱 (Capacitor 래퍼, GitHub Actions로 빌드)",
+  "scripts": {
+    "sync": "node ../scripts/sync-web.mjs"
+  },
+  "dependencies": {
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/ios": "^9.1.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.1"
+  }
+}

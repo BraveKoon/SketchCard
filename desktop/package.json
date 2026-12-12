@@ -1,0 +1,19 @@
+{
+  "name": "sketchcard-desktop",
+  "productName": "SketchCard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SketchCard — 손글씨 암기 카드 (데스크톱)",
+  "author": "SketchCard",
+  "main": "main.js",
+  "scripts": {
+    "start": "node ../scripts/sync-web.mjs && electron .",
+    "dist:win": "node ../scripts/sync-web.mjs && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never",
+    "dist:mac": "node ../scripts/sync-web.mjs && electron-builder --config electron-builder.config.cjs --mac pkg --universal --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "repository": "github:BraveKoon/SketchCard"
+}

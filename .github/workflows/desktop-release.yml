@@ -1,0 +1,100 @@
+name: Desktop (Windows exe · macOS pkg) + SketchTool 번들
+
+# 실행: Actions 탭 → "Desktop ..." → Run workflow (산출물은 Artifacts에서 다운로드)
+#       또는 v* 태그 푸시 → GitHub Release에 exe / pkg / SketchTool 번들이 자동 첨부됩니다.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version"); fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (.exe 설치 프로그램)
+            os: windows-latest
+            script: dist:win
+            glob: desktop/dist/*.exe
+          - name: macOS (.pkg 설치 패키지)
+            os: macos-latest
+            script: dist:mac
+            glob: desktop/dist/*.pkg
+    env:
+      APP_VERSION: ${{ needs.version.outputs.version }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false' # 코드서명 인증서 없이 빌드
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run ${{ matrix.script }}
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SketchCard-${{ runner.os }}-${{ needs.version.outputs.version }}
+          path: ${{ matrix.glob }}
+          if-no-files-found: error
+          retention-days: 30
+
+  sketchtool-bundle:
+    name: SketchTool 번들 (웹 모듈 zip)
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: zip
+        run: |
+          mkdir -p out
+          (cd app && zip -r -q "../out/SketchCard-sketchtool-module-${{ needs.version.outputs.version }}.zip" . -x '*.DS_Store')
+          unzip -l out/*.zip | tail -n 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SketchCard-sketchtool-module-${{ needs.version.outputs.version }}
+          path: out/*.zip
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release에 첨부
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, build, sketchtool-bundle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release 생성/갱신
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -la dist
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "SketchCard $TAG" --generate-notes
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
