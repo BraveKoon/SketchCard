@@ -140,3 +140,77 @@ test('스토리보드 배경을 베이지로', () => {
   const out = patchStoryboard('<color key="backgroundColor" systemColor="systemBackgroundColor"/>');
   assert.match(out, /red="0\.9568/);
 });
+
+// ── 한글 파일(hwp/hwpx) 읽기 ──
+import { readFileSync } from 'node:fs';
+import { deflateRawSync } from 'node:zlib';
+import { inflateRaw } from '../app/js/inflate.js';
+import { readHangul } from '../app/js/hangul.js';
+import { cardsFromBlocks, splitLine } from '../app/js/doc-cards.js';
+import { decksByRecent, recentWork, agoLabel } from '../app/js/recent.js';
+
+const fixture = (n) => new Uint8Array(readFileSync(new URL(`./fixtures/${n}`, import.meta.url)));
+
+test('inflate: 무압축·고정·동적 블록 모두 zlib 결과와 일치', () => {
+  const random = new Uint8Array(70000).map((_, i) => (i * 7919 + (i >> 3) * 31) & 255);
+  const text = new TextEncoder().encode('손글씨 암기 카드 '.repeat(5000));
+  for (const data of [new Uint8Array(0), new Uint8Array([1]), text.slice(0, 20), text, random]) {
+    for (const opt of [{ level: 0 }, { level: 9 }, { strategy: 4 }]) {
+      assert.deepEqual(inflateRaw(new Uint8Array(deflateRawSync(data, opt))), data);
+    }
+  }
+  const packed = new Uint8Array(deflateRawSync(text));
+  assert.throws(() => inflateRaw(packed, 1000), /너무 큰/);
+  assert.throws(() => inflateRaw(packed.subarray(0, 20)), /잘렸/);
+});
+
+for (const file of ['words.hwp', 'words.hwpx']) {
+  test(`${file}: 문단과 표를 읽어 카드로 바꾼다`, () => {
+    const blocks = readHangul(fixture(file));
+    assert.deepEqual(blocks[0], { type: 'p', text: '영어 단어장' });
+    assert.deepEqual(blocks[2].rows[2], ['2', 'river', '강 <큰 & 긴>']);
+    assert.deepEqual(cardsFromBlocks(blocks), [
+      { front: 'photosynthesis', back: '광합성' },
+      { front: 'apple', back: '사과' },
+      { front: 'river', back: '강 <큰 & 긴>' },
+      { front: 'library', back: '도서관' },
+    ]);
+  });
+}
+
+test('한글 파일: 암호·다른 형식·깨진 파일은 이유를 알려 준다', () => {
+  assert.throws(() => readHangul(fixture('locked.hwp')), /암호가 걸린/);
+  assert.throws(() => readHangul(fixture('locked.hwpx')), /암호가 걸린/);
+  assert.throws(() => readHangul(new TextEncoder().encode('그냥 글자')), /한글 파일.*아니에요/);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.throws(() => readHangul(fixture('words.hwp').subarray(0, 3000)), /읽지 못했어요|아니에요/);
+    assert.throws(() => readHangul(fixture('words.hwpx').subarray(0, 3000)), /읽지 못했어요/);
+  } finally { console.warn = warn; }
+});
+
+test('줄 나누기: 구분자가 있을 때만, 시각·하이픈 단어는 나누지 않는다', () => {
+  assert.deepEqual(splitLine('apple - 사과'), { front: 'apple', back: '사과' });
+  assert.deepEqual(splitLine('조선 건국: 1392년'), { front: '조선 건국', back: '1392년' });
+  assert.deepEqual(splitLine('apple\t사과'), { front: 'apple', back: '사과' });
+  assert.equal(splitLine('well-known'), null);
+  assert.equal(splitLine('회의는 10:30에 시작'), null);
+});
+
+test('문제/답 형식과 줄 단위 방식', () => {
+  const p = (text) => ({ type: 'p', text });
+  assert.deepEqual(cardsFromBlocks([p('문제 1. 수도는?'), p('답: 서울'), p('그냥 문장')]), [{ front: '수도는?', back: '서울' }]);
+  assert.deepEqual(cardsFromBlocks([p('가'), p('나'), p('다')], 'pairs'), [{ front: '가', back: '나' }, { front: '다', back: '' }]);
+  assert.equal(cardsFromBlocks([p('가\n나')], 'lines').length, 2);
+});
+
+test('최근 작업: 카드나 초안을 고친 덱이 위로, 초안은 원본 카드를 대신한다', () => {
+  const decks = [{ id: 'a', name: 'A', createdAt: 1 }, { id: 'b', name: 'B', createdAt: 2 }];
+  const cards = [{ id: 'c1', deckId: 'a', createdAt: 3, updatedAt: 9 }, { id: 'c2', deckId: 'b', createdAt: 4 }];
+  assert.deepEqual(decksByRecent(decks, cards).map((d) => d.id), ['a', 'b']);
+  const drafts = [{ deckId: 'b', cardId: 'c2', at: 20 }, { deckId: 'gone', cardId: null, at: 30 }];
+  assert.deepEqual(decksByRecent(decks, cards, drafts).map((d) => d.id), ['b', 'a']);
+  assert.deepEqual(recentWork(decks, cards, drafts).map((r) => [r.cardId, r.draft]), [['c2', true], ['c1', false]]);
+  assert.equal(agoLabel(0, 5 * 60000), '5분 전');
+});

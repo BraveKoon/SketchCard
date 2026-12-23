@@ -80,7 +80,7 @@ async function draw(page, selector, pts) {
   await page.reload();
   await page.getByText('오늘 공부를 모두 마쳤어요').waitFor();
   await page.getByRole('button', { name: '뒤로' }).click();
-  await page.getByText('영어 단어').waitFor();
+  await page.locator('.deck-name', { hasText: '영어 단어' }).waitFor();
   assert.equal(await page.locator('.stat b').nth(1).innerText(), '1', '연속 공부 1일');
   await shot(page, '07-home');
 
@@ -102,7 +102,7 @@ async function draw(page, selector, pts) {
     page.getByRole('menuitem', { name: /백업 불러오기/ }).click(),
   ]);
   await chooser.setFiles(backupPath);
-  await page.getByText('영어 단어').waitFor();
+  await page.locator('.deck-name', { hasText: '영어 단어' }).waitFor();
   await page.getByText('덱 1개, 카드 2장을 불러왔어요').waitFor();
 
   // 잘못된 파일
@@ -114,9 +114,53 @@ async function draw(page, selector, pts) {
   await bad.setFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') });
   await page.getByText('SketchCard 백업 파일이 아니에요.').waitFor();
 
+  // 저장하지 않고 나가도 홈에서 이어서 쓰기 (앱이 꺼진 상황 = 새로고침)
+  await page.locator('.deck').click();
+  await page.getByRole('button', { name: /카드 추가/ }).click();
+  await page.locator('.pad-canvas').waitFor();
+  await draw(page, '.pad-canvas', [[.3, .3], [.6, .6]]);
+  await page.getByRole('button', { name: '글자 입력' }).click();
+  await page.getByRole('textbox', { name: '앞면 글자' }).fill('이어쓰기');
+  await page.getByRole('button', { name: '넣기' }).click();
+  await page.waitForTimeout(700); // 자동 보관(0.4초) 대기
+  await page.goto('about:blank');
+  await page.goto(base);
+  await page.locator('.draft-tag').waitFor();
+  await shot(page, '09-home-recent');
+  await page.locator('.recent-item').first().click();
+  await page.getByText('작성하던 내용을 이어서 불러왔어요').waitFor();
+  await shot(page, '10-draft-restored');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await page.getByRole('button', { name: '그대로 저장' }).click();
+  await page.getByRole('heading', { name: '카드 3장', exact: true }).waitFor();
+  await page.getByRole('button', { name: '뒤로' }).click();
+  await page.locator('.recent-item').first().waitFor();
+  assert.equal(await page.locator('.draft-tag').count(), 0, '저장하면 초안이 사라짐');
+
+  // 한글 파일 → 새 덱, 가장 최근 덱이 맨 위
+  for (const file of ['words.hwp', 'words.hwpx']) {
+    await page.getByRole('button', { name: '메뉴' }).click();
+    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: /한글 파일로/ }).click()]);
+    await fc.setFiles(`${__dirname}/../fixtures/${file}`);
+    await page.locator('.import-item').nth(3).waitFor();
+    await page.locator('.import-item input').first().uncheck();
+    await shot(page, '11-import');
+    await page.getByRole('button', { name: '카드 3장 만들기' }).click();
+    await page.getByRole('heading', { name: '카드 3장', exact: true }).waitFor();
+    await page.waitForTimeout(100);
+    await shot(page, '12-imported-deck');
+    await page.getByRole('button', { name: '뒤로' }).click();
+    await page.locator('.deck').first().waitFor();
+    assert.match(await page.locator('.deck-name').first().innerText(), /^words/);
+  }
+  await page.getByRole('button', { name: '메뉴' }).click();
+  const [locked] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: /한글 파일로/ }).click()]);
+  await locked.setFiles(`${__dirname}/../fixtures/locked.hwp`);
+  await page.getByText(/암호가 걸린 한글 파일/).waitFor();
+
   // 데스크톱 폭 확인
   await page.setViewportSize({ width: 1100, height: 800 });
-  await page.locator('.deck').click();
+  await page.locator('.deck').first().click();
   await shot(page, '08-desktop-deck');
 
   assert.deepEqual(errors, [], '콘솔 오류 없음');

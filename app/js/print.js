@@ -1,5 +1,5 @@
 // 덱 인쇄 / PDF 저장: A4 한 장에 8장, 앞면 페이지 → 뒷면 페이지(양면 인쇄 시 앞뒤가 맞도록 좌우 반전).
-import { strokesToCanvas } from './draw.js';
+import { faceOf, faceToCanvas } from './draw.js';
 
 const PER_PAGE = 8;
 const COLS = 2;
@@ -7,9 +7,9 @@ const COLS = 2;
 export async function printDeck(deck, cards) {
   const root = document.getElementById('printRoot');
   root.replaceChildren();
-  const img = (strokes) => {
+  const img = (face) => {
     const el = document.createElement('img');
-    el.src = strokesToCanvas(strokes, 960).toDataURL('image/png');
+    el.src = faceToCanvas(face, 960).toDataURL('image/png');
     el.alt = '';
     return el;
   };
@@ -32,8 +32,8 @@ export async function printDeck(deck, cards) {
   };
   for (let i = 0; i < cards.length; i += PER_PAGE) {
     const chunk = cards.slice(i, i + PER_PAGE);
-    const fronts = chunk.map((c) => c.front);
-    const backs = chunk.map((c) => c.back);
+    const fronts = chunk.map((c) => faceOf(c, 'front'));
+    const backs = chunk.map((c) => faceOf(c, 'back'));
     while (backs.length % COLS) backs.push(null);
     // 긴 변 기준 양면 인쇄: 뒷면 행의 좌우를 뒤집는다
     const mirrored = [];

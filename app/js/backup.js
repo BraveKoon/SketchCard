@@ -29,6 +29,9 @@ export function parseBackup(text) {
   const cards = o.cards.filter(
     (c) => c && typeof c.id === 'string' && ids.has(c.deckId) && isStrokes(c.front) && isStrokes(c.back),
   );
+  for (const c of cards) {
+    for (const k of ['frontText', 'backText']) if (k in c && typeof c[k] !== 'string') delete c[k];
+  }
   const log = {};
   for (const [k, v] of Object.entries(o.log || {})) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Number.isFinite(v)) log[k] = v;
@@ -66,15 +69,18 @@ export async function saveBlob(blob, filename) {
   return true;
 }
 
-export function pickTextFile(accept = '.json,application/json') {
+export async function pickTextFile() {
+  const f = await pickFile('.json,application/json');
+  return f && f.text();
+}
+
+export function pickFile(accept) {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = accept;
-    input.onchange = async () => {
-      const f = input.files && input.files[0];
-      resolve(f ? await f.text() : null);
-    };
+    // iOS는 .hwp 같은 낯선 확장자를 accept에 쓰면 파일이 흐리게 막힐 수 있어 필터를 걸지 않는다
+    if (!isNative()) input.accept = accept;
+    input.onchange = () => resolve((input.files && input.files[0]) || null);
     input.oncancel = () => resolve(null);
     input.click();
   });
