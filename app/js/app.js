@@ -71,99 +71,230 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
   const go = (path) => { location.hash = '#' + routePrefix + path; };
   const view = (...nodes) => { root.replaceChildren(...nodes); root.scrollTop = 0; window.scrollTo(0, 0); };
 
+  /* ───────────── 하단 탭 · 공통 조각 (SketchPDF와 같은 구조) ───────────── */
+  const TABS = [
+    { path: '/', emoji: '🏠', label: '홈' },
+    { path: '/decks', emoji: '🗂️', label: '덱' },
+    { path: '/search', emoji: '🔍', label: '검색' },
+    { path: '/tools', emoji: '🧰', label: '도구' },
+  ];
+  let lastTab = '/'; // 덱에서 "뒤로"를 누르면 들어온 탭으로 돌아간다
+  const link = (path) => `#${routePrefix}${path}`;
+  const tabView = (active, ...kids) => {
+    lastTab = active;
+    view(
+      h('main', { class: 'page tabbed' }, ...kids),
+      h('nav', { class: 'tabbar', 'aria-label': '주요 메뉴' }, TABS.map((t) =>
+        h('a', { class: 'tab' + (t.path === active ? ' on' : ''), href: link(t.path), 'aria-current': t.path === active ? 'page' : null },
+          h('span', { class: 'tab-emoji', 'aria-hidden': 'true' }, t.emoji), h('span', null, t.label)))));
+  };
+  const loadAll = async () => {
+    const [allDecks, cards, log] = await Promise.all([store.listDecks(), store.listCards(), store.getMeta('log')]);
+    const draftList = Object.values(drafts);
+    return { decks: decksByRecent(allDecks, cards, draftList), cards, log, draftList, now: Date.now() };
+  };
+  const thumb = (face, tag) => {
+    const cv = h('canvas', { class: 'thumb-canvas' });
+    requestAnimationFrame(() => paintStatic(cv, face));
+    return h('span', { class: 'row-thumb' }, cv, tag);
+  };
+  const deckRow = (d, cards, now) => {
+    const mine = cards.filter((c) => c.deckId === d.id);
+    const due = mine.filter((c) => isDue(c, now)).length;
+    return h('a', { class: 'deck', href: link('/deck/' + d.id), style: { '--deck': d.color } },
+      h('span', { class: 'deck-chip', 'aria-hidden': 'true' }, [...d.name][0]),
+      h('span', { class: 'deck-main' },
+        h('span', { class: 'deck-name' }, d.name),
+        h('span', { class: 'deck-sub' }, `카드 ${mine.length}장 · ${agoLabel(d.editedAt, now)} 편집`)),
+      due > 0 ? h('span', { class: 'badge', 'aria-label': `오늘 공부할 카드 ${due}장` }, due) : h('span', { class: 'deck-done' }, mine.length ? '완료' : ''));
+  };
+  /** 최근 작업 한 줄. 누르면 바로 편집, ⋯는 메뉴 */
+  const workRow = (w, now) => {
+    const name = w.frontText ? w.frontText.replace(/\s+/g, ' ') : '손글씨 카드';
+    const menu = () => sheet(name, [
+      { icon: '✏️', label: '이어서 편집', onClick: () => go(`/edit/${w.deckId}/${w.cardId || 'new'}`) },
+      { icon: '🗂️', label: `'${w.deckName}' 덱 열기`, onClick: () => go('/deck/' + w.deckId) },
+      w.draft
+        ? { icon: '🗑️', label: '작성 중인 내용 버리기', danger: true, onClick: async () => {
+            if (!(await ask({ title: '작성 중인 내용을 버릴까요?', body: w.cardId ? '저장된 카드는 그대로 남아요.' : '지금까지 쓴 내용이 사라져요.', ok: '버리기', danger: true }))) return;
+            await dropDraft(draftKey(w.deckId, w.cardId));
+            route();
+          } }
+        : { icon: '🗑️', label: '카드 삭제', danger: true, onClick: async () => {
+            const gone = await store.getCard(w.cardId);
+            if (!gone || !(await ask({ title: '이 카드를 삭제할까요?', ok: '삭제', danger: true }))) return;
+            await store.deleteCard(gone.id);
+            route();
+            toast('카드를 삭제했어요', { action: '실행 취소', ms: 8000, onAction: async () => { await store.putCard(gone); toast('복구했어요'); route(); } });
+          } },
+    ]);
+    return h('div', { class: 'work' },
+      h('a', { class: 'work-link', href: link(`/edit/${w.deckId}/${w.cardId || 'new'}`) },
+        thumb(faceOf(w, 'front')),
+        h('span', { class: 'work-main' },
+          h('b', null, name),
+          h('small', null, w.draft && h('span', { class: 'draft-tag' }, '작성 중'), `${w.deckName} · ${agoLabel(w.at, now)}`))),
+      h('button', { class: 'icon-btn work-more', 'aria-label': `${name} 메뉴`, onclick: menu }, icon('more', 26)));
+  };
+
+  /** 덱을 골라야 하는 도구: 하나면 바로, 여러 개면 목록에서 고른다 */
+  async function withDeck(title, run, { filter = () => true, none = '덱을 먼저 만들어 주세요' } = {}) {
+    const { decks, cards, now } = await loadAll();
+    const usable = decks.map((d) => ({ deck: d, cards: cards.filter((c) => c.deckId === d.id) })).filter((x) => filter(x.cards, now));
+    if (!usable.length) return toast(none);
+    const start = async (x) => run(await store.getDeck(x.deck.id), x.cards);
+    if (usable.length === 1) return start(usable[0]);
+    sheet(title, usable.map((x) => ({ icon: '🗂️', label: x.deck.name, onClick: () => start(x) })));
+  }
+  const hasCards = { filter: (cards) => cards.length > 0, none: '카드를 먼저 만들어 주세요' };
+  async function newDeck() {
+    const name = await askText({ title: '새 덱 이름', placeholder: '예: 영어 단어, 한국사 연표', ok: '만들기' });
+    if (!name) return;
+    const count = (await store.listDecks()).length;
+    const deck = { id: uid(), name, color: DECK_COLORS[count % DECK_COLORS.length], createdAt: Date.now() };
+    await store.putDeck(deck);
+    go('/deck/' + deck.id);
+  }
+  const TOOLS = [
+    { cat: '만들기', emoji: '🗂️', name: '새 덱', desc: '과목이나 주제별로 카드를 묶어요', run: newDeck },
+    { cat: '만들기', emoji: '✍️', name: '카드 쓰기', desc: '앞면에 문제, 뒷면에 답을 손으로 써요', run: () => withDeck('어느 덱에 쓸까요?', (d) => go(`/edit/${d.id}/new`)) },
+    { cat: '만들기', emoji: '📄', name: '한글 파일 가져오기', desc: 'hwp, hwpx의 표와 단어장을 카드로 바꿔요', run: () => importHangul(null) },
+    { cat: '공부', emoji: '🎯', name: '오늘 공부', desc: '오늘 복습할 카드만 모아서 봐요', run: () => withDeck('어느 덱을 공부할까요?', (d) => go(`/study/${d.id}/due`), { filter: (cards, now) => cards.some((c) => isDue(c, now)), none: '오늘 공부할 카드가 없어요' }) },
+    { cat: '공부', emoji: '🔀', name: '섞어서 연습', desc: '복습 일정과 상관없이 전체 카드를 섞어 봐요', run: () => withDeck('어느 덱을 연습할까요?', (d) => go(`/study/${d.id}/all`), hasCards) },
+    { cat: '저장·공유', emoji: '🖨️', name: '인쇄 / PDF', desc: 'A4 한 장에 8장, 양면 인쇄에 맞춰요', run: () => withDeck('어느 덱을 인쇄할까요?', printDeck, hasCards) },
+    { cat: '저장·공유', emoji: '📤', name: '덱 내보내기', desc: '덱 하나를 파일로 저장하거나 공유해요', run: () => withDeck('어느 덱을 내보낼까요?', exportDeck) },
+    { cat: '저장·공유', emoji: '⬇️', name: '전체 백업 저장', desc: '모든 덱과 공부 기록을 파일 하나로 저장해요', run: () => exportAll() },
+    { cat: '저장·공유', emoji: '⬆️', name: '백업 불러오기', desc: '저장해 둔 백업이나 받은 덱을 가져와요', run: () => importBackup() },
+    { cat: '안내', emoji: '💡', name: '사용법', desc: '쓰는 방법과 무료 기능을 안내해요', run: () => showHelp() },
+  ];
+  const tool = (name) => TOOLS.find((x) => x.name === name);
+  const toolCard = (x) => h('button', { class: 'tool-card', onclick: () => x.run() },
+    h('span', { class: 'tool-icon', 'aria-hidden': 'true' }, x.emoji), h('b', null, x.name), h('span', { class: 'tool-desc' }, x.desc));
+
   const bar = ({ left, title, right }) =>
     h('header', { class: 'topbar' },
       h('div', { class: 'topbar-side' }, left),
-      h('h1', { class: 'topbar-title' }, title),
+      title ? h('h1', { class: 'topbar-title' }, title) : h('span'),
       h('div', { class: 'topbar-side right' }, right));
   const backBtn = (onClick) =>
-    h('button', { class: 'icon-btn', 'aria-label': '뒤로', onclick: onClick }, icon('back'));
+    h('button', { class: 'back-btn', 'aria-label': '뒤로', onclick: onClick }, icon('back', 20), '뒤로');
 
   /* ───────────── 홈 ───────────── */
   async function renderHome() {
     const t = token;
-    const [allDecks, cards, log] = await Promise.all([store.listDecks(), store.listCards(), store.getMeta('log')]);
+    const { decks, cards, draftList, now } = await loadAll();
     if (t !== token) return;
-    const now = Date.now();
-    const draftList = Object.values(drafts);
-    const decks = decksByRecent(allDecks, cards, draftList);
-    const recent = recentWork(allDecks, cards, draftList);
-    const dueTotal = cards.filter((c) => isDue(c, now)).length;
-    const streak = streakOf(log);
+    const due = cards.filter((c) => isDue(c, now)).length;
+    const work = recentWork(decks, cards, draftList, Infinity);
+    const PAGE = 30;
 
-    const newDeck = async () => {
-      const name = await askText({ title: '새 덱 이름', placeholder: '예: 영어 단어, 한국사 연표', ok: '만들기' });
-      if (!name) return;
-      const deck = { id: uid(), name, color: DECK_COLORS[decks.length % DECK_COLORS.length], createdAt: Date.now() };
-      await store.putDeck(deck);
-      go('/deck/' + deck.id);
+    const guides = [
+      due > 0 && { emoji: '🎯', title: `오늘 공부할 카드 ${due}장`, body: '지금 복습하면 오래 기억할 수 있어요. 눌러서 바로 시작하세요.', run: tool('오늘 공부').run },
+      { emoji: '✍️', title: '손으로 쓰면 더 오래 남아요', body: '앞면에 문제를, 뒷면에 답을 직접 써서 나만의 카드를 만드세요.', run: decks.length ? tool('카드 쓰기').run : newDeck },
+      { emoji: '📄', title: '한글 단어장을 카드로', body: 'hwp, hwpx 파일의 표를 읽어서 한 번에 카드로 만들어요.', run: tool('한글 파일 가져오기').run },
+      { emoji: '🖨️', title: '종이 카드로 인쇄', body: 'A4 한 장에 8장씩, 양면 인쇄에 맞춰 배치해요.', run: tool('인쇄 / PDF').run },
+    ].filter(Boolean);
+    const quick = [['새 덱', '새 덱'], ['카드 쓰기', '카드 쓰기'], ['오늘 공부', '오늘 공부'], ['한글 파일 가져오기', '한글 파일'], ['섞어서 연습', '섞어서 연습'], ['인쇄 / PDF', '인쇄']];
+
+    const list = h('div', { class: 'rows' });
+    const more = h('button', { class: 'btn', onclick: () => addRows() }, '더 보기');
+    const addRows = () => {
+      const from = list.childElementCount;
+      list.append(...work.slice(from, from + PAGE).map((w) => workRow(w, now)));
+      more.hidden = list.childElementCount >= work.length;
     };
+    addRows();
 
-    const menu = () =>
-      sheet('SketchCard', [
-        { icon: '📄', label: '한글 파일로 카드 만들기 (.hwp, .hwpx)', onClick: () => importHangul(null) },
-        { icon: '⬇️', label: '전체 백업 저장 (.json)', onClick: exportAll },
-        { icon: '⬆️', label: '백업 불러오기', onClick: importBackup },
-        { icon: '💡', label: '사용법 · 무료 기능 안내', onClick: showHelp },
-      ]);
-
-    const body = decks.length
-      ? h('div', { class: 'deck-list' },
-          decks.map((d) => {
-            const mine = cards.filter((c) => c.deckId === d.id);
-            const due = mine.filter((c) => isDue(c, now)).length;
-            return h('a', { class: 'deck', href: `#${routePrefix}/deck/${d.id}`, style: { '--deck': d.color } },
-              h('span', { class: 'deck-chip', 'aria-hidden': 'true' }, [...d.name][0]),
-              h('span', { class: 'deck-main' },
-                h('span', { class: 'deck-name' }, d.name),
-                h('span', { class: 'deck-sub' }, `카드 ${mine.length}장 · ${agoLabel(d.editedAt, now)} 편집`)),
-              due > 0 ? h('span', { class: 'badge', 'aria-label': `오늘 공부할 카드 ${due}장` }, due) : h('span', { class: 'deck-done' }, mine.length ? '완료' : ''));
-          }))
-      : emptyHome(newDeck);
-
-    view(
-      bar({
-        left: h('div', { class: 'logo', 'aria-hidden': 'true' }, logoSvg()),
-        title: 'SketchCard',
-        right: h('button', { class: 'icon-btn', 'aria-label': '메뉴', onclick: menu }, icon('more')),
-      }),
-      h('main', { class: 'page' },
-        decks.length > 0 && h('section', { class: 'stats', 'aria-label': '오늘의 학습 현황' },
-          stat(dueTotal, '오늘 할 공부', dueTotal > 0),
-          stat(streak, '연속 공부(일)'),
-          stat(cards.length, '전체 카드')),
-        recent.length > 0 && h('section', { class: 'recent', 'aria-label': '이어서 작업하기' },
-          h('h2', null, '이어서 작업하기'),
-          h('div', { class: 'recent-row' }, recent.map((r) => {
-            const cv = h('canvas', { class: 'thumb-canvas' });
-            requestAnimationFrame(() => paintStatic(cv, faceOf(r, 'front')));
-            return h('a', { class: 'recent-item', href: `#${routePrefix}/edit/${r.deckId}/${r.cardId || 'new'}` },
-              h('span', { class: 'thumb' }, cv, r.draft && h('span', { class: 'draft-tag' }, '작성 중')),
-              h('b', null, r.deckName),
-              h('small', null, agoLabel(r.at, now)));
-          }))),
-        recent.length > 0 && h('h2', { class: 'list-title' }, '모든 덱'),
-        body,
-        decks.length > 0 && h('button', { class: 'fab', onclick: newDeck }, icon('plus'), ' 새 덱'),
-      ),
+    tabView('/',
+      h('div', { class: 'brand' }, logoSvg(), h('span', null, 'SketchCard')),
+      h('h1', { class: 'hero-title' }, '환영합니다'),
+      h('div', { class: 'guides hscroll' }, guides.map((g) =>
+        h('button', { class: 'guide', onclick: () => g.run() },
+          h('span', { class: 'guide-art', 'aria-hidden': 'true' }, g.emoji),
+          h('span', { class: 'guide-main' }, h('b', null, g.title), h('span', null, g.body))))),
+      h('h2', { class: 'ask-title' }, '무엇을 하시겠습니까?'),
+      h('div', { class: 'quick hscroll' }, quick.map(([name, label]) =>
+        h('button', { class: 'quick-item', onclick: () => tool(name).run() },
+          h('span', { class: 'quick-tile', 'aria-hidden': 'true' }, tool(name).emoji), h('span', null, label)))),
+      h('h2', { class: 'underlined' }, '최근 작업'),
+      work.length ? list : h('div', { class: 'blank' },
+        h('p', null, decks.length ? '아직 쓴 카드가 없어요. 덱을 열어 첫 카드를 써 보세요.' : '아직 만든 카드가 없어요. 덱을 만들면 최근에 쓴 카드가 여기에 모두 나타나요.'),
+        !decks.length && h('button', { class: 'btn primary big', onclick: newDeck }, '첫 덱 만들기')),
+      more,
     );
+  }
+
+  /* ───────────── 덱 목록 ───────────── */
+  async function renderDecks() {
+    const t = token;
+    const { decks, cards, log, now } = await loadAll();
+    if (t !== token) return;
+    const due = cards.filter((c) => isDue(c, now)).length;
+    const place = (emoji, label, run) => h('button', { class: 'place', onclick: () => run() },
+      h('span', { class: 'place-icon', 'aria-hidden': 'true' }, emoji), h('span', null, label), h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'));
+    tabView('/decks',
+      h('h1', { class: 'hero-title' }, '덱'),
+      h('section', { class: 'stats', 'aria-label': '오늘의 학습 현황' },
+        stat(due, '오늘 할 공부', due > 0), stat(streakOf(log), '연속 공부(일)'), stat(cards.length, '전체 카드')),
+      h('div', { class: 'places' },
+        place('➕', '새 덱 만들기', newDeck),
+        place('📄', '한글 파일에서 가져오기', tool('한글 파일 가져오기').run),
+        place('⬆️', '백업 파일 불러오기', tool('백업 불러오기').run)),
+      h('h2', { class: 'small-title' }, '이 앱에 저장된 덱'),
+      decks.length ? h('div', { class: 'deck-list' }, decks.map((d) => deckRow(d, cards, now))) : h('p', { class: 'blank' }, '저장된 덱이 없어요'),
+    );
+  }
+
+  /* ───────────── 검색 ───────────── */
+  let searchText = '';
+  async function renderSearch() {
+    const t = token;
+    const { decks, cards, now } = await loadAll();
+    if (t !== token) return;
+    const names = new Map(decks.map((d) => [d.id, d.name]));
+    const MAX = 50;
+    const results = h('div', { class: 'results', 'aria-live': 'polite' });
+    const input = h('input', { class: 'search', type: 'search', placeholder: '덱, 카드 글자, 도구 검색', 'aria-label': '검색', autocomplete: 'off', oninput: () => { searchText = input.value; update(); } });
+    input.value = searchText;
+    const norm = (x) => (x || '').normalize('NFC').toLowerCase().replace(/\s+/g, '');
+    function update() {
+      const q = norm(searchText);
+      if (!q) return results.replaceChildren(h('p', { class: 'blank' }, '찾고 싶은 덱 이름이나 카드에 넣은 글자를 입력하세요. 손으로 쓴 글씨는 검색되지 않아요.'));
+      const has = (...xs) => xs.some((x) => norm(x).includes(q));
+      const foundTools = TOOLS.filter((x) => has(x.name, x.desc));
+      const foundDecks = decks.filter((d) => has(d.name));
+      const foundCards = cards.filter((c) => has(c.frontText, c.backText));
+      const section = (title, body) => [h('h2', { class: 'small-title' }, title), body];
+      results.replaceChildren(...[
+        foundDecks.length && section('덱', h('div', { class: 'deck-list' }, foundDecks.map((d) => deckRow(d, cards, now)))),
+        foundCards.length && section(`카드 ${foundCards.length}장`, h('div', { class: 'rows' }, foundCards.slice(0, MAX).map((c) =>
+          h('a', { class: 'work-link', href: link(`/edit/${c.deckId}/${c.id}`) },
+            thumb(faceOf(c, 'front')),
+            h('span', { class: 'work-main' }, h('b', null, c.frontText || '손글씨 카드'), h('small', null, [c.backText, names.get(c.deckId)].filter(Boolean).join(' · '))))))),
+        foundCards.length > MAX && [h('p', { class: 'muted' }, `처음 ${MAX}장만 표시했어요. 검색어를 더 길게 써 보세요.`)],
+        foundTools.length && section('도구', h('div', { class: 'tool-grid' }, foundTools.map(toolCard))),
+      ].filter(Boolean).flat());
+      if (!results.childElementCount) results.replaceChildren(h('p', { class: 'blank' }, `'${searchText.trim()}' 검색 결과가 없어요`));
+    }
+    tabView('/search', h('h1', { class: 'sr-only' }, '검색'), input, results);
+    update();
+  }
+
+  /* ───────────── 도구 ───────────── */
+  let toolCat = '전체';
+  function renderTools() {
+    const cats = ['전체', ...new Set(TOOLS.map((x) => x.cat))];
+    const grid = h('div', { class: 'tool-grid' });
+    const catBtns = cats.map((c) => h('button', { class: 'cat', onclick: () => { toolCat = c; draw(); } }, c));
+    const draw = () => {
+      catBtns.forEach((b, i) => { b.classList.toggle('on', cats[i] === toolCat); b.setAttribute('aria-pressed', String(cats[i] === toolCat)); });
+      grid.replaceChildren(...TOOLS.filter((x) => toolCat === '전체' || x.cat === toolCat).map(toolCard));
+    };
+    draw();
+    tabView('/tools', h('h1', { class: 'hero-title' }, '도구'), h('div', { class: 'cats hscroll', role: 'group', 'aria-label': '도구 종류' }, catBtns), grid);
   }
 
   const stat = (n, label, hot) => h('div', { class: 'stat' + (hot ? ' hot' : '') }, h('b', null, n), h('span', null, label));
-
-  function emptyHome(newDeck) {
-    return h('div', { class: 'empty' },
-      h('div', { class: 'empty-art', 'aria-hidden': 'true' }, heroSvg()),
-      h('h2', null, '손글씨로 나만의 암기 카드를 만들어요'),
-      h('p', null, '앞면에 문제를, 뒷면에 답을 직접 쓰면 기억에 훨씬 오래 남아요.'),
-      h('button', { class: 'btn primary big', onclick: newDeck }, icon('plus'), ' 첫 덱 만들기'),
-      h('button', { class: 'btn ghost', onclick: () => importHangul(null) }, icon('file', 20), ' 한글 파일로 만들기'),
-      h('ol', { class: 'steps' },
-        h('li', null, h('b', null, '덱 만들기'), ' — 과목이나 주제별로 묶어요'),
-        h('li', null, h('b', null, '카드 쓰기'), ' — 펜·형광펜으로 앞뒷면을 써요'),
-        h('li', null, h('b', null, '공부하기'), ' — 알쏭달쏭한 카드는 더 자주 보여 드려요')),
-    );
-  }
 
   /* ───────────── 덱 ───────────── */
   async function renderDeck(deckId) {
@@ -183,11 +314,11 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
     const remove = async () => {
       if (!(await ask({ title: `'${deck.name}' 덱을 삭제할까요?`, body: `카드 ${cards.length}장이 함께 삭제돼요. 삭제 직후에는 되돌릴 수 있어요.`, ok: '삭제', danger: true }))) return;
       await store.deleteDeck(deckId);
-      go('/');
+      go(lastTab);
       toast('덱을 삭제했어요', {
         action: '실행 취소',
         ms: 8000,
-        onAction: async () => { await store.mergeAll({ decks: [deck], cards }); toast('복구했어요'); renderHome(); },
+        onAction: async () => { await store.mergeAll({ decks: [deck], cards }); toast('복구했어요'); route(); },
       });
     };
     const menu = () =>
@@ -206,8 +337,9 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
     const startAll = () => go(`/study/${deckId}/all`);
 
     view(
-      bar({ left: backBtn(() => go('/')), title: deck.name, right: h('button', { class: 'icon-btn', 'aria-label': '덱 메뉴', onclick: menu }, icon('more')) }),
+      bar({ left: backBtn(() => go(lastTab)), right: h('button', { class: 'icon-btn', 'aria-label': '덱 메뉴', onclick: menu }, icon('more')) }),
       h('main', { class: 'page' },
+        h('h1', { class: 'work-title' }, deck.name),
         h('section', { class: 'study-card', style: { '--deck': deck.color } },
           cards.length === 0
             ? [h('h2', null, '아직 카드가 없어요'), h('p', null, '카드를 추가하면 바로 공부할 수 있어요.')]
@@ -522,7 +654,7 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
     cleanup = () => document.removeEventListener('keydown', onKey);
 
     view(
-      bar({ left: h('button', { class: 'icon-btn', 'aria-label': '공부 그만하기', onclick: () => go('/deck/' + deckId) }, icon('back')), title: deck.name, right: counter }),
+      bar({ left: h('button', { class: 'back-btn', 'aria-label': '공부 그만하기', onclick: () => go('/deck/' + deckId) }, icon('back', 20), '뒤로'), title: deck.name, right: counter }),
       h('div', { class: 'progress', role: 'progressbar', 'aria-label': '진행률' }, progress),
       h('main', { class: 'page study' },
         practice && h('div', { class: 'hint-box small' }, '연습 모드: 복습 일정에는 영향을 주지 않아요.'),
@@ -606,8 +738,9 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
     }
 
     view(
-      bar({ left: backBtn(() => { pendingImport = null; go(deck ? '/deck/' + deck.id : '/'); }), title: '한글 파일에서 가져오기' }),
+      bar({ left: backBtn(() => { pendingImport = null; go(deck ? '/deck/' + deck.id : lastTab); }) }),
       h('main', { class: 'page' },
+        h('h1', { class: 'work-title' }, '한글 파일에서 가져오기'),
         h('p', null, h('b', null, name), deck ? ` → '${deck.name}' 덱에 추가` : ' → 새 덱으로 만들기'),
         h('div', { class: 'segs three', role: 'tablist', 'aria-label': '카드로 나누는 방식' }, segs),
         note,
@@ -656,7 +789,8 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
           h('li', null, '복습 일정 자동 관리 (헷갈린 카드는 더 자주)'),
           h('li', null, '뒷면부터 보기, 전체 섞어서 연습'),
           h('li', null, '한글 파일(.hwp, .hwpx)의 표·단어장을 카드로 가져오기'),
-          h('li', null, '쓰던 카드는 자동 보관, 홈에서 바로 이어서 쓰기'),
+          h('li', null, '쓰던 카드는 자동 보관, 홈의 “최근 작업”에서 이어서 쓰기'),
+          h('li', null, '덱 이름과 카드에 넣은 글자 검색'),
           h('li', null, '인쇄 / PDF 저장 (A4 한 장 8장, 양면 인쇄 대응)'),
           h('li', null, '백업 저장·불러오기로 기기 간 옮기기')),
         h('p', { class: 'muted' }, '모든 데이터는 이 기기에만 저장돼요. 기기를 바꿀 때는 “전체 백업 저장”을 사용하세요.')),
@@ -672,6 +806,9 @@ export async function mount(root, { dbName = 'sketchcard', routePrefix = '', sto
     try {
       if (name === 'deck' && a) await renderDeck(a);
       else if (name === 'edit' && a && b) await renderEdit(a, b);
+      else if (name === 'decks') await renderDecks();
+      else if (name === 'search') await renderSearch();
+      else if (name === 'tools') renderTools();
       else if (name === 'import') await renderImport();
       else if (name === 'study' && a) await renderStudy(a, b === 'all' ? 'all' : 'due');
       else await renderHome();
@@ -688,16 +825,9 @@ function logoSvg() {
   const ns = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(ns, 'svg');
   s.setAttribute('viewBox', '0 0 32 32');
-  s.setAttribute('width', '30');
-  s.setAttribute('height', '30');
+  s.setAttribute('width', '34');
+  s.setAttribute('height', '34');
+  s.setAttribute('aria-hidden', 'true');
   s.innerHTML = '<rect width="32" height="32" rx="8" fill="#C85A2A"/><rect x="7" y="9" width="16" height="12" rx="2" fill="#fff" opacity=".55" transform="rotate(-8 15 15)"/><rect x="9" y="11" width="16" height="12" rx="2" fill="#fff"/><path d="M12 19c2-5 3 2 5-2s3 1 5-1" fill="none" stroke="#C85A2A" stroke-width="1.8" stroke-linecap="round"/>';
-  return s;
-}
-function heroSvg() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const s = document.createElementNS(ns, 'svg');
-  s.setAttribute('viewBox', '0 0 220 140');
-  s.setAttribute('width', '220');
-  s.innerHTML = '<rect x="30" y="28" width="130" height="86" rx="10" fill="#EBE1CF" transform="rotate(-8 95 71)"/><rect x="52" y="24" width="140" height="92" rx="10" fill="#fff" stroke="#E0D5C2" stroke-width="2" transform="rotate(4 122 70)"/><path d="M76 74c6-18 10 8 17-6s11 5 17-3 10 6 17-2" fill="none" stroke="#C85A2A" stroke-width="5" stroke-linecap="round" transform="rotate(4 122 70)"/><circle cx="178" cy="34" r="14" fill="#C85A2A"/><path d="M172 34l4 4 8-9" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>';
   return s;
 }

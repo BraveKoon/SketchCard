@@ -18,7 +18,7 @@ function createWindow() {
     height: 780,
     minWidth: 420,
     minHeight: 560,
-    backgroundColor: '#F4EDE0',
+    backgroundColor: '#F4F1EA',
     autoHideMenuBar: true,
     title: 'SketchCard',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
