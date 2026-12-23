@@ -8,5 +8,5 @@
   "export": "mount",
   "mountOptions": { "dbName": "sketchcard", "routePrefix": "/sketchcard", "storagePrefix": "sketchcard." },
   "icon": "icons/icon.svg",
-  "theme": { "background": "#F4EDE0", "surface": "#FFFFFF", "accent": "#C85A2A" }
+  "theme": { "background": "#F4F1EA", "surface": "#FFFFFF", "accent": "#D97757" }
 }

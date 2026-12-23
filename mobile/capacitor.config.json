@@ -2,10 +2,10 @@
   "appId": "com.bravekoon.sketchcard",
   "appName": "SketchCard",
   "webDir": "www",
-  "backgroundColor": "#F4EDE0",
+  "backgroundColor": "#F4F1EA",
   "ios": {
     "contentInset": "never",
-    "backgroundColor": "#F4EDE0",
+    "backgroundColor": "#F4F1EA",
     "limitsNavigationsToAppBoundDomains": false
   }
 }

@@ -15,10 +15,15 @@ async function draw(page, selector, pts) {
   await page.mouse.up();
 }
 
+const tab = (page, name) => page.getByRole('navigation', { name: '주요 메뉴' }).getByRole('link', { name }).click();
+const tool = async (page, name) => { await tab(page, '도구'); await page.locator('.tool-card', { hasText: name }).click(); };
+const chooseWith = async (page, name) => (await Promise.all([page.waitForEvent('filechooser'), tool(page, name)]))[0];
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, acceptDownloads: true });
   const page = await ctx.newPage();
+  page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -80,41 +85,38 @@ async function draw(page, selector, pts) {
   await page.reload();
   await page.getByText('오늘 공부를 모두 마쳤어요').waitFor();
   await page.getByRole('button', { name: '뒤로' }).click();
+  await page.getByRole('heading', { name: '환영합니다' }).waitFor();
+  assert.equal(await page.locator('.work').count(), 2, '최근 작업에 카드 2장');
+  await tab(page, '덱');
   await page.locator('.deck-name', { hasText: '영어 단어' }).waitFor();
   assert.equal(await page.locator('.stat b').nth(1).innerText(), '1', '연속 공부 1일');
   await shot(page, '07-home');
 
   // 백업 저장 → 전체 삭제(덱 삭제) → 복원
-  await page.getByRole('button', { name: '메뉴' }).click();
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: /전체 백업 저장/ }).click()]);
+  const [dl] = await Promise.all([page.waitForEvent('download'), tool(page, '전체 백업 저장')]);
   const backupPath = await dl.path();
   const backup = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
   assert.equal(backup.decks.length, 1);
   assert.equal(backup.cards.length, 2);
+  await tab(page, '덱');
   await page.locator('.deck').click();
   await page.getByRole('button', { name: '덱 메뉴' }).click();
   await page.getByRole('menuitem', { name: /덱 삭제/ }).click();
   await page.getByRole('button', { name: '삭제', exact: true }).click();
-  await page.getByText('첫 덱 만들기').waitFor();
-  await page.getByRole('button', { name: '메뉴' }).click(); // 빈 홈에도 메뉴가 있어야 한다
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.getByRole('menuitem', { name: /백업 불러오기/ }).click(),
-  ]);
+  await page.getByText('저장된 덱이 없어요').waitFor();
+  const chooser = await chooseWith(page, '백업 불러오기');
   await chooser.setFiles(backupPath);
-  await page.locator('.deck-name', { hasText: '영어 단어' }).waitFor();
   await page.getByText('덱 1개, 카드 2장을 불러왔어요').waitFor();
+  await tab(page, '덱');
+  await page.locator('.deck-name', { hasText: '영어 단어' }).waitFor();
 
   // 잘못된 파일
-  await page.getByRole('button', { name: '메뉴' }).click();
-  const [bad] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.getByRole('menuitem', { name: /백업 불러오기/ }).click(),
-  ]);
+  const bad = await chooseWith(page, '백업 불러오기');
   await bad.setFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') });
   await page.getByText('SketchCard 백업 파일이 아니에요.').waitFor();
 
   // 저장하지 않고 나가도 홈에서 이어서 쓰기 (앱이 꺼진 상황 = 새로고침)
+  await tab(page, '덱');
   await page.locator('.deck').click();
   await page.getByRole('button', { name: /카드 추가/ }).click();
   await page.locator('.pad-canvas').waitFor();
@@ -127,20 +129,19 @@ async function draw(page, selector, pts) {
   await page.goto(base);
   await page.locator('.draft-tag').waitFor();
   await shot(page, '09-home-recent');
-  await page.locator('.recent-item').first().click();
+  await page.locator('.work-link').first().click();
   await page.getByText('작성하던 내용을 이어서 불러왔어요').waitFor();
   await shot(page, '10-draft-restored');
   await page.getByRole('button', { name: '저장', exact: true }).click();
   await page.getByRole('button', { name: '그대로 저장' }).click();
   await page.getByRole('heading', { name: '카드 3장', exact: true }).waitFor();
   await page.getByRole('button', { name: '뒤로' }).click();
-  await page.locator('.recent-item').first().waitFor();
+  await page.locator('.work-link').first().waitFor();
   assert.equal(await page.locator('.draft-tag').count(), 0, '저장하면 초안이 사라짐');
 
   // 한글 파일 → 새 덱, 가장 최근 덱이 맨 위
   for (const file of ['words.hwp', 'words.hwpx']) {
-    await page.getByRole('button', { name: '메뉴' }).click();
-    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: /한글 파일로/ }).click()]);
+    const fc = await chooseWith(page, '한글 파일 가져오기');
     await fc.setFiles(`${__dirname}/../fixtures/${file}`);
     await page.locator('.import-item').nth(3).waitFor();
     await page.locator('.import-item input').first().uncheck();
@@ -150,16 +151,52 @@ async function draw(page, selector, pts) {
     await page.waitForTimeout(100);
     await shot(page, '12-imported-deck');
     await page.getByRole('button', { name: '뒤로' }).click();
+    await page.getByRole('heading', { name: '도구', exact: true }).waitFor(); // 들어온 탭으로 돌아간다
+    await tab(page, '덱');
     await page.locator('.deck').first().waitFor();
     assert.match(await page.locator('.deck-name').first().innerText(), /^words/);
   }
-  await page.getByRole('button', { name: '메뉴' }).click();
-  const [locked] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: /한글 파일로/ }).click()]);
+  const locked = await chooseWith(page, '한글 파일 가져오기');
   await locked.setFiles(`${__dirname}/../fixtures/locked.hwp`);
   await page.getByText(/암호가 걸린 한글 파일/).waitFor();
 
+  await shot(page, '13-tools');
+  await page.getByRole('button', { name: '저장·공유' }).click();
+  assert.equal(await page.locator('.tool-card').count(), 4);
+  await page.getByRole('button', { name: '전체', exact: true }).click();
+
+  // 검색: 덱 · 카드 글자 · 도구
+  await tab(page, '검색');
+  await page.getByRole('searchbox', { name: '검색' }).fill('도서관');
+  await page.locator('.results .work-link').nth(1).waitFor();
+  await page.getByRole('searchbox', { name: '검색' }).fill('영어');
+  await page.locator('.results .deck').waitFor();
+  await page.getByRole('searchbox', { name: '검색' }).fill('단어');
+  await page.locator('.results .tool-card').waitFor();
+  await shot(page, '14-search');
+  await page.getByRole('searchbox', { name: '검색' }).fill('없는말');
+  await page.getByText("'없는말' 검색 결과가 없어요").waitFor();
+
+  // 덱이 여러 개면 도구에서 덱을 고르고, 최근 작업의 ⋯로 카드를 지웠다 되돌린다
+  await tool(page, '섞어서 연습');
+  await page.getByRole('menuitem', { name: '영어 단어' }).click();
+  await page.locator('.flip').waitFor();
+  await page.goto(base);
+  await page.locator('.work').nth(8).waitFor();
+  assert.equal(await page.locator('.work').count(), 9);
+  await shot(page, '15-home-full');
+  await page.locator('.work-more').first().click();
+  await page.getByRole('menuitem', { name: '카드 삭제' }).click();
+  await page.getByRole('button', { name: '삭제', exact: true }).click();
+  await page.getByRole('button', { name: '실행 취소' }).click();
+  await page.getByText('복구했어요').waitFor();
+  assert.equal(await page.locator('.work').count(), 9);
+
   // 데스크톱 폭 확인
   await page.setViewportSize({ width: 1100, height: 800 });
+  await shot(page, '16-desktop-home');
+  await tab(page, '덱');
+  await shot(page, '17-decks');
   await page.locator('.deck').first().click();
   await shot(page, '08-desktop-deck');
 

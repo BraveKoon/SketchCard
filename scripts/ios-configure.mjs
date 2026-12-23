@@ -36,7 +36,7 @@ export function patchInfoPlist(text) {
 export function patchStoryboard(text) {
   return text.replace(
     '<color key="backgroundColor" systemColor="systemBackgroundColor"/>',
-    '<color key="backgroundColor" red="0.9568627451" green="0.9294117647" blue="0.8784313725" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>',
+    '<color key="backgroundColor" red="0.9568627451" green="0.9450980392" blue="0.9176470588" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>',
   );
 }
 
