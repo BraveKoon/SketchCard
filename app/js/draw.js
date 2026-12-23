@@ -48,8 +48,52 @@ export function renderStrokes(ctx, strokes, k = 1) {
   for (const s of strokes) drawStroke(ctx, s, k);
 }
 
+/** 카드 한 면 = 손글씨 획 + 글자(선택) */
+export const faceOf = (card, side) => ({ strokes: card[side], text: card[side + 'Text'] || '' });
+
+const TEXT_FONT = '-apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
+
+function wrapText(ctx, text, max) {
+  const lines = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const word of para.match(/\S+\s*|\s+/g) || []) {
+      if (ctx.measureText((line + word).trimEnd()).width <= max) { line += word; continue; }
+      if (line) lines.push(line.trimEnd());
+      line = '';
+      for (const ch of word) { // 한 줄보다 긴 단어는 글자 단위로 자른다
+        if (line && ctx.measureText(line + ch).width > max) { lines.push(line); line = ''; }
+        line += ch;
+      }
+    }
+    lines.push(line.trimEnd());
+  }
+  return lines;
+}
+
+/** 글자를 카드 가운데에, 다 들어가는 가장 큰 크기로 그립니다. */
+export function drawText(ctx, text, k = 1) {
+  if (!text) return;
+  ctx.save();
+  ctx.scale(k, k);
+  ctx.fillStyle = COLORS[0];
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let size = 72;
+  let lines;
+  for (; ; size -= 4) {
+    ctx.font = `600 ${size}px ${TEXT_FONT}`;
+    lines = wrapText(ctx, text, W - 90);
+    if (lines.length * size * 1.35 <= H - 90 || size <= 16) break;
+  }
+  const lh = size * 1.35;
+  lines.forEach((l, i) => ctx.fillText(l, W / 2, H / 2 + (i - (lines.length - 1) / 2) * lh));
+  ctx.restore();
+}
+
 /** 화면용 읽기 전용 캔버스: 크기가 바뀌면 다시 그립니다. */
-export function paintStatic(canvas, strokes) {
+export function paintStatic(canvas, { strokes, text }) {
+  if (text) { canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', text); }
   const paint = () => {
     const r = canvas.getBoundingClientRect();
     if (!r.width) return;
@@ -62,6 +106,7 @@ export function paintStatic(canvas, strokes) {
     }
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, w, hh);
+    drawText(ctx, text, w / W);
     renderStrokes(ctx, strokes, w / W);
   };
   new ResizeObserver(paint).observe(canvas);
@@ -69,20 +114,22 @@ export function paintStatic(canvas, strokes) {
 }
 
 /** 흰 배경의 PNG(dataURL)로 내보내기 */
-export function strokesToCanvas(strokes, width = W) {
+export function faceToCanvas({ strokes, text }, width = W) {
   const c = document.createElement('canvas');
   c.width = width;
   c.height = Math.round((width * H) / W);
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, c.width, c.height);
+  drawText(ctx, text, width / W);
   renderStrokes(ctx, strokes, width / W);
   return c;
 }
 
 export function createPad(canvas, { onChange } = {}) {
   let strokes = [];
-  let hist = [[]];
+  let text = '';
+  let hist = [{ strokes, text }];
   let pos = 0;
   let cur = null;
   let active = null;
@@ -97,6 +144,7 @@ export function createPad(canvas, { onChange } = {}) {
     raf = 0;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const k = canvas.width / W;
+    drawText(ctx, text, k);
     renderStrokes(ctx, strokes, k);
     if (cur) drawStroke(ctx, cur, k);
   };
@@ -115,10 +163,11 @@ export function createPad(canvas, { onChange } = {}) {
   const ro = new ResizeObserver(resize);
   ro.observe(canvas);
 
-  const commit = (next) => {
-    strokes = next;
+  const commit = (nextStrokes, nextText = text) => {
+    strokes = nextStrokes;
+    text = nextText;
     hist = hist.slice(0, pos + 1);
-    hist.push(strokes);
+    hist.push({ strokes, text });
     pos = hist.length - 1;
     onChange && onChange();
     request();
@@ -187,13 +236,14 @@ export function createPad(canvas, { onChange } = {}) {
     setTool: (t) => { tool.type = t; },
     setColor: (c) => { tool.color = c; },
     setWidth: (w) => { tool.width = w; },
-    getStrokes: () => strokes,
-    setStrokes(next) { strokes = next; hist = [next]; pos = 0; request(); },
+    getFace: () => ({ strokes, text }),
+    setFace(face) { ({ strokes, text } = face); hist = [face]; pos = 0; request(); },
+    setText(next) { if (next !== text) commit(strokes, next); },
     canUndo: () => pos > 0,
     canRedo: () => pos < hist.length - 1,
-    undo() { if (pos > 0) { pos--; strokes = hist[pos]; onChange && onChange(); request(); } },
-    redo() { if (pos < hist.length - 1) { pos++; strokes = hist[pos]; onChange && onChange(); request(); } },
-    clear() { if (strokes.length) commit([]); },
+    undo() { if (pos > 0) { pos--; ({ strokes, text } = hist[pos]); onChange && onChange(); request(); } },
+    redo() { if (pos < hist.length - 1) { pos++; ({ strokes, text } = hist[pos]); onChange && onChange(); request(); } },
+    clear() { if (strokes.length || text) commit([], ''); },
     destroy() { ro.disconnect(); cancelAnimationFrame(raf); },
   };
 }

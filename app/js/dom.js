@@ -34,6 +34,8 @@ export function toast(message, { action, onAction, ms = 4500 } = {}) {
       h('button', { class: 'toast-action', onclick: () => { close(); onAction && onAction(); } }, action),
     );
   }
+  // 단순 알림은 하나만 남긴다 ("실행 취소"처럼 누를 수 있는 알림은 유지)
+  [...toastBox.children].forEach((x) => { if (!x.querySelector('.toast-action')) x.remove(); });
   toastBox.append(t);
   setTimeout(close, ms);
 }
@@ -72,11 +74,16 @@ export function ask({ title, body, ok = '확인', cancel = '취소', danger = fa
   ).then(Boolean);
 }
 
-export function askText({ title, value = '', placeholder = '', ok = '확인', maxlength = 40 }) {
+export function askText({ title, value = '', placeholder = '', ok = '확인', maxlength = 40, multiline = false }) {
   return modal((finish) => {
-    const input = h('input', { class: 'input', type: 'text', value, placeholder, maxlength, 'data-autofocus': true, 'aria-label': title });
-    const submit = () => { const v = input.value.trim(); if (v) finish(v); else input.focus(); };
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    const input = h(multiline ? 'textarea' : 'input', { class: 'input', type: multiline ? null : 'text', rows: multiline ? 5 : null, value: multiline ? null : value, placeholder, maxlength, 'data-autofocus': true, 'aria-label': title });
+    if (multiline) input.value = value;
+    const submit = () => {
+      const v = input.value.trim();
+      if (v || multiline) finish(v); // 여러 줄 입력은 비우기도 허용
+      else input.focus();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !multiline) submit(); });
     setTimeout(() => input.select(), 0);
     return h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('h2', null, title), input,
